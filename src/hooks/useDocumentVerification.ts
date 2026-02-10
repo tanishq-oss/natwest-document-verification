@@ -2,17 +2,22 @@
 
 import { useCallback } from "react";
 import { useDocumentStore } from "../store/documentStore";
+import { useSettingsStore } from "../store/settingsStore";
 import { api } from "../services/api";
-import { StageStatus } from "../types";
+import { StageStatus, ProcessingStage } from "../types";
 
 export const useDocumentVerification = () => {
-  const { updateDocument, updateDocumentStage, setDocumentResult } =
-    useDocumentStore();
+  const {
+    updateDocument,
+    updateDocumentStage,
+    setDocumentResult,
+    processingStageTemplates,
+  } = useDocumentStore();
 
-  // Use getState() to get fresh data instead of stale closure
   const processDocument = useCallback(
     async (documentId: string) => {
-      // Get fresh state directly from store (not from stale closure)
+      const { continueOnFailure } = useSettingsStore.getState();
+
       const document = useDocumentStore
         .getState()
         .uploadedDocuments.find((d) => d.id === documentId);
@@ -23,27 +28,24 @@ export const useDocumentVerification = () => {
       }
 
       console.log("Starting processing for document:", documentId);
+      console.log("Continue on failure:", continueOnFailure);
 
-      // Update status to processing
       updateDocument(documentId, { status: "processing" });
 
-      // Small delay to ensure UI updates
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      // Process each stage sequentially
+      let hasError = false;
+
       for (const stage of document.processingStages) {
         console.log("Processing stage:", stage.name);
 
-        // Set current stage to processing
         updateDocumentStage(documentId, stage.id, "processing");
 
         try {
-          // Poll for stage completion (this has built-in delay)
           const result = await api.pollStageUpdate(documentId, stage.id);
 
           console.log("Stage result:", stage.name, result.status);
 
-          // Update stage with result
           updateDocumentStage(
             documentId,
             stage.id,
@@ -52,10 +54,15 @@ export const useDocumentVerification = () => {
             result.details,
           );
 
-          // If error, stop processing
           if (result.status === "error") {
-            updateDocument(documentId, { status: "error" });
-            return;
+            hasError = true;
+
+            // If NOT continue on failure, stop here
+            if (!continueOnFailure) {
+              updateDocument(documentId, { status: "error" });
+              return;
+            }
+            // Otherwise, continue to next stage
           }
         } catch (error) {
           console.error("Stage processing failed:", error);
@@ -65,8 +72,12 @@ export const useDocumentVerification = () => {
             "error",
             "Processing failed",
           );
-          updateDocument(documentId, { status: "error" });
-          return;
+          hasError = true;
+
+          if (!continueOnFailure) {
+            updateDocument(documentId, { status: "error" });
+            return;
+          }
         }
       }
 
@@ -74,6 +85,20 @@ export const useDocumentVerification = () => {
       console.log("All stages complete, getting final result...");
       try {
         const result = await api.getDocumentResult(documentId);
+
+        // If there was an error and we continued, mark it in result
+        if (hasError) {
+          result.overallStatus = "rejected";
+          if (!result.errors.some((e) => e.code === "STAGE_FAILED")) {
+            result.errors.push({
+              code: "STAGE_FAILED",
+              message: "One or more processing stages failed",
+              details:
+                "Document was processed with errors. Please review the stages for details.",
+            });
+          }
+        }
+
         setDocumentResult(documentId, result);
         console.log("Document processing complete:", result.overallStatus);
       } catch (error) {
@@ -86,7 +111,8 @@ export const useDocumentVerification = () => {
 
   const reprocessDocument = useCallback(
     async (documentId: string) => {
-      // Get fresh state directly from store
+      const { continueOnFailure } = useSettingsStore.getState();
+
       const document = useDocumentStore
         .getState()
         .uploadedDocuments.find((d) => d.id === documentId);
@@ -98,30 +124,37 @@ export const useDocumentVerification = () => {
 
       console.log("Reprocessing document:", documentId);
 
-      // Reset all stages to pending
-      const resetStages = document.processingStages.map((stage) => ({
-        ...stage,
+      // Get fresh stage templates
+      const templates = useDocumentStore.getState().processingStageTemplates;
+
+      // Create completely fresh stages from templates
+      const freshStages: ProcessingStage[] = templates.map((template) => ({
+        id: template.id,
+        name: template.name,
+        description: template.description,
         status: "pending" as StageStatus,
         message: undefined,
         details: undefined,
+        startedAt: undefined,
         completedAt: undefined,
       }));
 
-      // Update document with reset stages
+      // Update document with fresh stages and reset result
       updateDocument(documentId, {
         status: "processing",
-        processingStages: resetStages,
+        processingStages: freshStages,
         result: undefined,
       });
 
       // Wait for state to update
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, 300));
 
-      // Now process each stage
-      for (const stage of resetStages) {
-        console.log("Processing stage:", stage.name);
+      let hasError = false;
 
-        // Set current stage to processing
+      // Process each fresh stage
+      for (const stage of freshStages) {
+        console.log("Reprocessing stage:", stage.name);
+
         updateDocumentStage(documentId, stage.id, "processing");
 
         try {
@@ -138,8 +171,12 @@ export const useDocumentVerification = () => {
           );
 
           if (result.status === "error") {
-            updateDocument(documentId, { status: "error" });
-            return;
+            hasError = true;
+
+            if (!continueOnFailure) {
+              updateDocument(documentId, { status: "error" });
+              return;
+            }
           }
         } catch (error) {
           console.error("Stage processing failed:", error);
@@ -149,8 +186,12 @@ export const useDocumentVerification = () => {
             "error",
             "Processing failed",
           );
-          updateDocument(documentId, { status: "error" });
-          return;
+          hasError = true;
+
+          if (!continueOnFailure) {
+            updateDocument(documentId, { status: "error" });
+            return;
+          }
         }
       }
 
@@ -158,6 +199,19 @@ export const useDocumentVerification = () => {
       console.log("Reprocessing complete, getting final result...");
       try {
         const result = await api.getDocumentResult(documentId);
+
+        if (hasError) {
+          result.overallStatus = "rejected";
+          if (!result.errors.some((e) => e.code === "STAGE_FAILED")) {
+            result.errors.push({
+              code: "STAGE_FAILED",
+              message: "One or more processing stages failed",
+              details:
+                "Document was processed with errors. Please review the stages for details.",
+            });
+          }
+        }
+
         setDocumentResult(documentId, result);
       } catch (error) {
         console.error("Failed to get document result:", error);

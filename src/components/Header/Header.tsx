@@ -4,6 +4,8 @@ import React from "react";
 import { FileCheck, User, LogOut, Bell } from "lucide-react";
 import { useDocumentStore } from "../../store/documentStore";
 import { Badge } from "../ui/Badge";
+import { ConnectionStatus } from "../ui/ConnectionStatus";
+import { SettingsToggle } from "../ui/SettingsToggle";
 
 export const Header: React.FC = () => {
   const { user, getVerificationSummary } = useDocumentStore();
@@ -42,8 +44,14 @@ export const Header: React.FC = () => {
             )}
           </div>
 
-          {/* User Section */}
-          <div className="flex items-center gap-4">
+          {/* Right Section */}
+          <div className="flex items-center gap-2">
+            {/* Connection Status */}
+            <ConnectionStatus />
+
+            {/* Settings - NEW */}
+            <SettingsToggle />
+
             {/* Notifications */}
             <button className="relative p-2 hover:bg-gray-800 rounded-lg transition-colors">
               <Bell className="w-5 h-5 text-gray-400" />
